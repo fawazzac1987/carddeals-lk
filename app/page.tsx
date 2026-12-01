@@ -51,7 +51,6 @@ const bankColors: Record<string, string> = {
   'DFCC': '#008b91',
   'NDB': '#e16a21',
   "People's Bank": '#c62828',
-  "People's Bank": '#c62828',
   'BOC': '#164b96',
 };
 
