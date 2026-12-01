@@ -1,0 +1,10 @@
+{
+  "sources": [
+    {
+      "bank": "Seylan Bank",
+      "url": "https://www.seylan.lk/credit-card-offers",
+      "enabled": false,
+      "note": "Confirm the current official promotions URL and page structure before enabling."
+    }
+  ]
+}
