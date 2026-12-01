@@ -19,13 +19,8 @@ export async function GET(request: Request) {
       .in('status', ['active', 'needs_review'])
       .order('source_checked_at', { ascending: false });
 
-    if (bank) {
-      query = query.ilike('bank', bank);
-    }
-
-    if (category) {
-      query = query.ilike('category', category);
-    }
+    if (bank) query = query.ilike('bank', bank);
+    if (category) query = query.ilike('category', category);
 
     if (search) {
       query = query.or(
@@ -35,19 +30,42 @@ export async function GET(request: Request) {
 
     const { data, error } = await query;
 
-    if (error) throw error;
+    if (error) {
+      console.error('Supabase query failed:', error);
+      return NextResponse.json(
+        {
+          error: error.message,
+          code: error.code,
+          details: error.details,
+          hint: error.hint,
+        },
+        { status: 500 }
+      );
+    }
 
     return NextResponse.json({
       offers: data ?? [],
       count: data?.length ?? 0,
       source: 'database',
     });
-  } catch (error) {
-    const message =
-      error instanceof Error ? error.message : 'Unknown error';
+  } catch (error: unknown) {
+    console.error('Offers API exception:', error);
 
-    console.error('Offers API error:', error);
+    const err = error as {
+      message?: string;
+      code?: string;
+      details?: string;
+      hint?: string;
+    };
 
-    return NextResponse.json({ error: message }, { status: 503 });
+    return NextResponse.json(
+      {
+        error: err?.message || String(error),
+        code: err?.code || null,
+        details: err?.details || null,
+        hint: err?.hint || null,
+      },
+      { status: 500 }
+    );
   }
 }
