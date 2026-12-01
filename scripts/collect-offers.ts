@@ -31,24 +31,12 @@ const supabaseUrl =
 const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
 if (!supabaseUrl || !supabaseKey) {
-  throw new Error(
-    'Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY.'
-  );
-}
-
-// Diagnostic: show only the hostname and path, never the key
-try {
-  const parsedUrl = new URL(supabaseUrl);
-  console.log(
-    'Supabase endpoint:',
-    parsedUrl.host,
-    parsedUrl.pathname
-  );
-} catch {
-  throw new Error('SUPABASE_URL is not a valid URL.');
+  throw new Error('Missing Supabase environment variables.');
 }
 
 const db = createClient(supabaseUrl, supabaseKey);
+
+const MAX_PAGES = 100;
 
 function hash(s: string) {
   return crypto
@@ -70,15 +58,83 @@ function stripHtml(html: string) {
     .trim();
 }
 
+function pageUrl(baseUrl: string, page: number) {
+  const url = new URL(baseUrl);
+
+  if (page > 1) {
+    url.searchParams.set('page', String(page));
+  } else {
+    url.searchParams.delete('page');
+  }
+
+  return url.toString();
+}
+
+// Crawl all listing pages
+async function crawlPages(source: Source) {
+  const pages: { url: string; text: string }[] = [];
+  const seenPages = new Set<string>();
+
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const url = pageUrl(source.url, page);
+
+    console.log(`Fetching ${source.bank} page ${page}: ${url}`);
+
+    try {
+      const res = await fetch(url, {
+        headers: {
+          'User-Agent':
+            'CardDealsLK offer collector/0.1 (source monitoring)'
+        },
+        signal: AbortSignal.timeout(25000)
+      });
+
+      if (!res.ok) {
+        console.log(`Page ${page} returned HTTP ${res.status}. Stopping.`);
+        break;
+      }
+
+      const html = await res.text();
+      const text = stripHtml(html);
+
+      if (!text || text.length < 100) {
+        console.log(`Page ${page} is empty. Stopping.`);
+        break;
+      }
+
+      // Detect repeated pages (e.g. last page or invalid pagination)
+      const pageHash = hash(text);
+
+      if (seenPages.has(pageHash)) {
+        console.log(`Repeated page detected at page ${page}. Stopping.`);
+        break;
+      }
+
+      seenPages.add(pageHash);
+      pages.push({ url, text });
+
+      console.log(`Page ${page} collected (${text.length} characters)`);
+
+      // Be polite to the source website
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    } catch (err) {
+      console.error(`Failed to fetch page ${page}:`, err);
+      break;
+    }
+  }
+
+  console.log(`${source.bank}: ${pages.length} pages collected.`);
+  return pages;
+}
+
+// AI extraction
 async function extract(
   bank: string,
   url: string,
   pageText: string
 ): Promise<Offer[]> {
   if (!openai) {
-    throw new Error(
-      'OPENAI_API_KEY is not set; collector needs AI extraction enabled.'
-    );
+    throw new Error('OPENAI_API_KEY is not set.');
   }
 
   const response = await openai.chat.completions.create({
@@ -119,17 +175,16 @@ ${pageText.slice(0, 30000)}`
     source_url: url,
     source_checked_at: new Date().toISOString(),
     status: 'needs_review' as const,
+    // Use the base bank URL to avoid duplicates across listing pages
     fingerprint: hash(
-      `${bank}|${o.merchant}|${o.discount_text}|${url}`
+      `${bank}|${o.merchant}|${o.discount_text}|${source.url}`
     )
   }));
 }
 
 async function main() {
   if (!sources.length) {
-    console.log(
-      'No enabled bank sources. Add/verify official source URLs, then set enabled=true.'
-    );
+    console.log('No enabled bank sources.');
     return;
   }
 
@@ -137,52 +192,43 @@ async function main() {
 
   for (const source of sources) {
     try {
-      console.log(`Fetching ${source.bank}: ${source.url}`);
+      console.log(`\n===== ${source.bank} =====`);
 
-      const res = await fetch(source.url, {
-        headers: {
-          'User-Agent':
-            'CardDealsLK offer collector/0.1 (source monitoring)'
-        },
-        signal: AbortSignal.timeout(25000)
-      });
+      // 1. Crawl all listing pages
+      const pages = await crawlPages(source);
 
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
-      }
+      // 2. Extract offers from every collected page
+      for (const page of pages) {
+        console.log(`AI processing: ${page.url}`);
 
-      const html = await res.text();
-      const text = stripHtml(html);
-
-      console.log(`Page text length: ${text.length} characters`);
-
-      const offers = await extract(source.bank, source.url, text);
-
-      console.log(`AI extracted: ${offers.length} offers`);
-
-      if (offers.length) {
-        const { error } = await db
-          .from('offers')
-          .upsert(offers, { onConflict: 'fingerprint' });
-
-        if (error) {
-          throw error;
-        }
-
-        total += offers.length;
-
-        console.log(
-          `Extracted ${offers.length} offers; saved as needs_review.`
+        const offers = await extract(
+          source.bank,
+          page.url,
+          page.text
         );
-      } else {
-        console.log('No offers extracted.');
+
+        console.log(`AI extracted ${offers.length} offers`);
+
+        // 3. Save to Supabase
+        if (offers.length > 0) {
+          const { error } = await db
+            .from('offers')
+            .upsert(offers, { onConflict: 'fingerprint' });
+
+          if (error) throw error;
+
+          total += offers.length;
+          console.log(`Saved ${offers.length} offers.`);
+        }
       }
+
+      console.log(`${source.bank} collection completed.`);
     } catch (err) {
       console.error(`Source failed: ${source.bank}`, err);
     }
   }
 
-  console.log(`Collector finished. ${total} offer records processed.`);
+  console.log(`\nCollector finished. ${total} offers processed.`);
 }
 
 main().catch((e) => {
