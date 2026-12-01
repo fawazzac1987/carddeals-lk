@@ -40,7 +40,12 @@ async function main() {
   for (const source of sources) {
     try {
       console.log(`Fetching ${source.bank}: ${source.url}`);
-      const res = await fetch(source.url, { headers: { 'User-Agent': 'CardDealsLK offer collector/0.1 (source monitoring)' }, signal: AbortSignal.timeout(25000 });
+      const res = await fetch(source.url, {
+  headers: {
+    "User-Agent": "CardDealsLK offer collector/0.1 (source monitoring)",
+  },
+  signal: AbortSignal.timeout(25000),
+});
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const html = await res.text();
       const text = stripHtml(html);
