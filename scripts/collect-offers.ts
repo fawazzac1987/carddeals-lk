@@ -1,4 +1,10 @@
 
+import crypto from 'crypto';
+
+const BASE_URL = 'https://www.seylan.lk/Promotions/Cards';
+const MAX_PAGES = 100;
+const DELAY_MS = 400;
+
 function stripHtml(html: string): string {
   return html
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
@@ -8,78 +14,28 @@ function stripHtml(html: string): string {
     .replace(/&amp;/gi, '&')
     .replace(/&quot;/gi, '"')
     .replace(/&#39;/gi, "'")
-    .replace(/&#(\d+);/g, (_, code) =>
-      String.fromCharCode(Number(code))
-    )
     .replace(/\s+/g, ' ')
     .trim();
 }
 
-function getTitle(html: string): string {
-  const match = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-  return match ? stripHtml(match[1]) : 'Title not found';
+function getPageUrl(page: number): string {
+  if (page === 1) return BASE_URL;
+
+  return `${BASE_URL}?page=${page}`;
 }
 
-function findDateContext(text: string): string[] {
-  const patterns = [
-    /\b(valid|validity|valid till|valid until|until|till|offer period|period|from|starting|ends|ending|expires|expiry|date)\b/gi,
-    /\b\d{1,2}[\/.-]\d{1,2}[\/.-]\d{2,4}\b/g,
-    /\b\d{1,2}\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{2,4}\b/gi,
-    /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2},?\s+\d{2,4}\b/gi
-  ];
-
-  const snippets: string[] = [];
-
-  for (const pattern of patterns) {
-    for (const match of text.matchAll(pattern)) {
-      const index = match.index ?? 0;
-      const start = Math.max(0, index - 120);
-      const end = Math.min(text.length, index + match[0].length + 180);
-
-      const snippet = text.slice(start, end).trim();
-
-      if (
-        snippet &&
-        !snippets.some((existing) => existing === snippet)
-      ) {
-        snippets.push(snippet);
-      }
-    }
-  }
-
-  return snippets.slice(0, 12);
-}
-
-async function testSeylanOfferDetails() {
-  const listingUrl = 'https://www.seylan.lk/Promotions/Cards';
-
-  console.log('========================================');
-  console.log('CARDDEALS LK - OFFER DETAIL TEST');
-  console.log('========================================');
-  console.log('AI: Disabled');
-  console.log('Supabase: Disabled');
-  console.log('Starting listing page fetch...\n');
-
-  const listingResponse = await fetch(listingUrl, {
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36'
-    },
-    signal: AbortSignal.timeout(25000)
-  });
-
-  if (!listingResponse.ok) {
-    throw new Error(`Listing page HTTP ${listingResponse.status}`);
-  }
-
-  const listingHtml = await listingResponse.text();
-
+function getReadMoreLinks(
+  html: string,
+  pageUrl: string
+): { label: string; url: string }[] {
   const anchors =
-    listingHtml.match(/<a\b[^>]*>[\s\S]*?<\/a>/gi) || [];
+    html.match(/<a\b[^>]*>[\s\S]*?<\/a>/gi) || [];
 
   const links: { label: string; url: string }[] = [];
 
   for (const anchor of anchors) {
     const hrefMatch = anchor.match(/href\s*=\s*["']([^"']+)["']/i);
+
     if (!hrefMatch) continue;
 
     const label = stripHtml(anchor);
@@ -87,32 +43,47 @@ async function testSeylanOfferDetails() {
     if (!/read\s*more/i.test(label)) continue;
 
     try {
+      const fullUrl = new URL(hrefMatch[1], pageUrl).toString();
+
+      // Ignore links outside Seylan's website
+      if (!fullUrl.startsWith('https://www.seylan.lk/')) continue;
+
       links.push({
-        label: label || 'Read More',
-        url: new URL(hrefMatch[1], listingUrl).toString()
+        label: label.trim() || 'Read More',
+        url: fullUrl
       });
     } catch {
-      console.log(`Invalid link skipped: ${hrefMatch[1]}`);
+      // Ignore malformed links
     }
   }
 
-  const uniqueLinks = [
-    ...new Map(links.map((link) => [link.url, link])).values()
-  ];
+  return links;
+}
 
-  console.log(`Offer links found: ${uniqueLinks.length}\n`);
+async function crawlSeylanPages() {
+  console.log('========================================');
+  console.log('CARDDEALS LK - FULL SEYLAN LINK CRAWL');
+  console.log('========================================');
+  console.log('AI: Disabled');
+  console.log('Supabase: Disabled');
+  console.log(`Maximum pages: ${MAX_PAGES}`);
+  console.log('Starting crawl...\n');
 
-  for (let i = 0; i < uniqueLinks.length; i++) {
-    const offer = uniqueLinks[i];
+  const visitedPageHashes = new Set<string>();
+  const allOfferLinks = new Map<string, { label: string; url: string }>();
 
-    console.log('----------------------------------------');
-    console.log(`OFFER ${i + 1} OF ${uniqueLinks.length}`);
-    console.log(`URL: ${offer.url}`);
+  let pagesFetched = 0;
+
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const pageUrl = getPageUrl(page);
+
+    console.log(`\nFetching listing page ${page}: ${pageUrl}`);
 
     try {
-      const response = await fetch(offer.url, {
+      const response = await fetch(pageUrl, {
         headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36'
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
         },
         signal: AbortSignal.timeout(25000)
       });
@@ -120,49 +91,100 @@ async function testSeylanOfferDetails() {
       console.log(`HTTP Status: ${response.status}`);
 
       if (!response.ok) {
-        console.log('Could not fetch this offer page.');
-        continue;
+        console.log('Page fetch failed. Stopping crawl.');
+        break;
       }
 
       const html = await response.text();
-      const title = getTitle(html);
-      const text = stripHtml(html);
 
-      console.log(`Title: ${title}`);
-      console.log(`Page text length: ${text.length}`);
-
-      const dateInfo = findDateContext(text);
-
-      console.log('\nDATE / VALIDITY INFORMATION:');
-
-      if (dateInfo.length === 0) {
-        console.log('No date-related text detected.');
-      } else {
-        dateInfo.forEach((snippet, index) => {
-          console.log(`${index + 1}. ${snippet}`);
-        });
+      if (!html.trim()) {
+        console.log('Empty page received. Stopping crawl.');
+        break;
       }
 
-      console.log('\n');
-    } catch (error) {
-      console.log(
-        `Error reading offer page: ${
-          error instanceof Error ? error.message : String(error)
-        }`
-      );
-    }
+      // Detect repeated listing pages
+      const pageHash = crypto
+        .createHash('sha256')
+        .update(html)
+        .digest('hex');
 
-    // Brief pause between requests
-    await new Promise((resolve) => setTimeout(resolve, 500));
+      if (visitedPageHashes.has(pageHash)) {
+        console.log('Repeated page detected. Stopping crawl.');
+        break;
+      }
+
+      visitedPageHashes.add(pageHash);
+      pagesFetched++;
+
+      const links = getReadMoreLinks(html, pageUrl);
+
+      console.log(`Read More links on page: ${links.length}`);
+
+      let newLinks = 0;
+
+      for (const link of links) {
+        if (!allOfferLinks.has(link.url)) {
+          allOfferLinks.set(link.url, link);
+          newLinks++;
+        }
+      }
+
+      console.log(`New unique links added: ${newLinks}`);
+      console.log(`Total unique links so far: ${allOfferLinks.size}`);
+
+      // Stop if a page has no offer links
+      if (links.length === 0) {
+        console.log('No offer links on this page. Stopping crawl.');
+        break;
+      }
+
+      // Stop if page only contains links we already discovered
+      if (newLinks === 0) {
+        console.log('No new offer links found. Stopping crawl.');
+        break;
+      }
+
+      // Delay between requests
+      if (page < MAX_PAGES) {
+        await new Promise((resolve) => setTimeout(resolve, DELAY_MS));
+      }
+    } catch (error) {
+      console.error(
+        `Error fetching page ${page}:`,
+        error instanceof Error ? error.message : String(error)
+      );
+      break;
+    }
   }
 
+  console.log('\n========================================');
+  console.log('CRAWL SUMMARY');
   console.log('========================================');
-  console.log('DETAIL TEST COMPLETED');
+  console.log(`Listing pages fetched: ${pagesFetched}`);
+  console.log(`Unique offer links found: ${allOfferLinks.size}`);
+  console.log('========================================\n');
+
+  let index = 1;
+
+  for (const link of allOfferLinks.values()) {
+    console.log(`${index}. ${link.label}`);
+    console.log(`   ${link.url}`);
+    index++;
+  }
+
+  console.log('\n========================================');
+  console.log('CRAWL TEST COMPLETED');
   console.log('========================================');
+
+  return {
+    pagesFetched,
+    uniqueOfferLinks: allOfferLinks.size,
+    links: Array.from(allOfferLinks.values())
+  };
 }
 
 async function main() {
-  await testSeylanOfferDetails();
+  await crawlSeylanPages();
 }
 
 main().catch((error) => {
