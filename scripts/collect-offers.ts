@@ -71,7 +71,6 @@ function normalizeUrl(raw: string): string | null {
     if (url.hostname !== "www.seylan.lk") return null;
     if (!url.pathname || url.pathname === "/") return null;
 
-    // Remove listing/filter parameters which caused malformed URLs before.
     url.search = "";
     url.hash = "";
 
@@ -86,7 +85,6 @@ function isPromotionUrl(urlString: string): boolean {
     const url = new URL(urlString);
     const path = url.pathname.toLowerCase();
 
-    // Exclude the general promotion listing itself.
     if (
       path === "/promotions/cards" ||
       path === "/promotions/cards/"
@@ -94,7 +92,6 @@ function isPromotionUrl(urlString: string): boolean {
       return false;
     }
 
-    // Accept detail pages, including Seylan's older promotion URL formats.
     return (
       path.startsWith("/promotions/cards/") ||
       path.includes("promo") ||
@@ -215,7 +212,9 @@ async function getExistingOffers(): Promise<ExistingOffer[]> {
   });
 
   if (!response.ok) {
-    throw new Error(`Supabase read failed: ${response.status} ${await response.text()}`);
+    throw new Error(
+      `Supabase read failed: ${response.status} ${await response.text()}`
+    );
   }
 
   return (await response.json()) as ExistingOffer[];
@@ -297,7 +296,9 @@ ${text}
   });
 
   if (!response.ok) {
-    throw new Error(`OpenAI error: ${response.status} ${await response.text()}`);
+    throw new Error(
+      `OpenAI error: ${response.status} ${await response.text()}`
+    );
   }
 
   const json = await response.json();
@@ -322,17 +323,30 @@ function isValidOffer(offer: ExtractedOffer): boolean {
   );
 }
 
-function determineStatus(offer: ExtractedOffer): "active" | "expired" | "needs_review" {
+function determineStatus(
+  offer: ExtractedOffer
+): "active" | "expired" | "needs_review" {
   if (!isValidOffer(offer)) return "needs_review";
-  if (!isIsoDate(offer.valid_until)) return "needs_review";
+
+  // FIX: explicitly handle nullable validity dates before comparing
+  if (!offer.valid_until || !isIsoDate(offer.valid_until)) {
+    return "needs_review";
+  }
 
   const today = new Date().toISOString().slice(0, 10);
 
-  if (offer.valid_until < today) return "expired";
+  if (offer.valid_until < today) {
+    return "expired";
+  }
+
   return "active";
 }
 
-function createFingerprint(merchant: string, sourceUrl: string, discount: string): string {
+function createFingerprint(
+  merchant: string,
+  sourceUrl: string,
+  discount: string
+): string {
   return hash(
     `${BANK_NAME}|${merchant.toLowerCase().trim()}|${sourceUrl}|${discount.toLowerCase().trim()}`
   );
@@ -357,7 +371,11 @@ async function saveOffer(record: Record<string, unknown>): Promise<boolean> {
   });
 
   if (!response.ok) {
-    console.error("Supabase upsert failed:", response.status, await response.text());
+    console.error(
+      "Supabase upsert failed:",
+      response.status,
+      await response.text()
+    );
     return false;
   }
 
